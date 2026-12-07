@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PROTOTYPE - mobile entry and results</title>
+<!--
+PROTOTYPE, throwaway. Settled: type-ahead search (A) plus quick-add chips, results grouped by missing count (A2),
+chips ranked by "what completes the most recipes" then by frequency, staples assumed and read-only, cap fixed at 3.
+Open question (mobile): where do the results live?
+  M1 one scrolling page | M2 two screens (entry, then results) | M3 peek sheet that expands
+Switch with ?variant=M1|M2|M3 or the top strip. Best viewed at phone width (devtools responsive mode).
+Data: real recipes from the case-study dataset (3,446 recipes, 707 ingredients), crudely normalised. State is in memory only.
+-->
+<style>
+  :root { --bg:#faf8f4; --ink:#1f2937; --mut:#6b7280; --line:#e5e1d8; --brand:#c2410c; --ok:#15803d; --bad:#b91c1c; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font:16px/1.4 system-ui,sans-serif; color:var(--ink); background:#e9e5dc; }
+  #phone { max-width:480px; margin:0 auto; min-height:100vh; background:var(--bg); position:relative; padding-bottom:140px; }
+  .banner { background:#fde68a; color:#78350f; text-align:center; padding:4px 8px; font-size:11px; font-weight:600; }
+  #switcher { position:sticky; top:0; z-index:20; background:#111827; display:flex; gap:6px; padding:6px 8px; justify-content:center; }
+  #switcher button { background:#374151; color:#fff; border:0; border-radius:999px; padding:6px 12px; font-size:12px; cursor:pointer; }
+  #switcher button.cur { background:#f59e0b; color:#111827; font-weight:700; }
+  header { padding:14px 16px 0; } h1 { margin:0; font-size:20px; } .sub { color:var(--mut); margin:2px 0 0; font-size:14px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:14px; margin:12px; }
+  input[type=text] { width:100%; font:inherit; font-size:16px; padding:14px; border:2px solid var(--line); border-radius:12px; background:#fff; }
+  input[type=text]:focus { outline:none; border-color:var(--brand); }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  .scroll { display:flex; gap:8px; overflow-x:auto; padding:2px 0 4px; margin-top:10px; scrollbar-width:none; }
+  .scroll::-webkit-scrollbar { display:none; }
+  .chip { display:inline-flex; align-items:center; gap:6px; min-height:40px; background:#fff; border:1px solid var(--line); border-radius:999px; padding:0 14px; font-size:15px; white-space:nowrap; cursor:pointer; user-select:none; }
+  .chip.on { background:var(--brand); border-color:var(--brand); color:#fff; } .chip.grey { background:#f3f4f6; color:var(--mut); }
+  .chip .x { opacity:.7; font-weight:700; }
+  .drop { border:1px solid var(--line); border-radius:12px; background:#fff; margin-top:6px; overflow:hidden; box-shadow:0 6px 20px rgba(0,0,0,.08); }
+  .drop div { padding:13px 14px; display:flex; justify-content:space-between; border-top:1px solid var(--line); } .drop div:first-child { border-top:0; }
+  .drop div.hi { background:#fff1e6; } .drop small { color:var(--mut); }
+  .hint { color:var(--mut); font-size:13px; margin-top:8px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--mut); margin:14px 0 0; }
+  .recipe { display:flex; gap:12px; padding:12px 0; border-top:1px solid var(--line); }
+  .recipe img { width:68px; height:68px; object-fit:cover; border-radius:10px; background:#eee; flex:none; }
+  .recipe .t { font-weight:600; line-height:1.25; } .meta { color:var(--mut); font-size:13px; }
+  .miss { font-size:13px; margin-top:3px; } .miss.zero { color:var(--ok); font-weight:600; } .miss span { color:var(--bad); }
+  #results { margin:12px; }
+  #results.box { background:#fff; border:1px solid var(--line); border-radius:14px; padding:6px 14px 14px; }
+  .head { font-weight:700; padding:8px 0; display:flex; justify-content:space-between; align-items:center; }
+  .back { background:none; border:0; font:inherit; color:var(--brand); font-weight:600; padding:8px 0; cursor:pointer; }
+  /* M2: bottom call-to-action */
+  #cta { position:fixed; bottom:0; left:50%; transform:translateX(-50%); width:min(480px,100%); padding:12px; background:linear-gradient(transparent,var(--bg) 30%); z-index:10; }
+  #cta button { width:100%; min-height:52px; border:0; border-radius:14px; background:var(--brand); color:#fff; font:inherit; font-weight:700; font-size:17px; }
+  #cta button:disabled { background:#d1d5db; }
+  /* M3: peek sheet */
+  .m3 #results { position:fixed; bottom:0; left:50%; transform:translateX(-50%); width:min(480px,100%); margin:0; border-radius:18px 18px 0 0;
+    border:0; box-shadow:0 -8px 28px rgba(0,0,0,.18); background:#fff; z-index:10; max-height:178px; overflow:hidden; transition:max-height .25s; padding:6px 14px 14px; }
+  .m3 #results.open { max-height:86vh; overflow:auto; }
+  .grab { width:44px; height:5px; border-radius:3px; background:#d1d5db; margin:4px auto 2px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div id="phone">
+  <div class="banner">PROTOTYPE, throwaway. Question: where should the results live on a phone?</div>
+  <div id="switcher"></div>
+  <header><h1>It's dinner time</h1><p class="sub">What can I cook tonight with what I have?</p></header>
+  <div id="app">
+    <section id="entry" class="card">
+      <input id="q" type="text" placeholder="Type an ingredient: chicken, tomato..." autocomplete="off" enterkeyhint="done">
+      <div id="drop"></div>
+      <div id="chips"></div>
+      <div id="smart" class="scroll"></div>
+      <div id="assumed" class="hint"></div>
+    </section>
+    <section id="results"></section>
+  </div>
+  <div id="cta"></div>
+</div>
+<script src="data.js"></script>
+<script>
+const V = window.VOCAB.map(([name,count,group,staple]) => ({name,count,group,staple:!!staple}));
+const R = window.RECIPES.map(([title,image,time,rating,author,ings]) => ({title,image,time,rating,author,ings}));
+const NAMES = { M1:'One page', M2:'Two screens', M3:'Peek sheet' };
+const CAP = 3; // fixed, no user control
+const state = { stock:new Set(), variant:'M1', query:'', hi:0, screen:'entry', sheet:'peek' };
+const $ = s => document.querySelector(s);
+function el(tag, props={}, ...kids) { const e=Object.assign(document.createElement(tag),props); for(const k of kids.flat()) if(k!=null) e.append(k); return e; }
+
+/* ---------- matching helpers ---------- */
+function lev(a,b){ const m=a.length,n=b.length; if(!m) return n; if(!n) return m;
+  let p=Array.from({length:n+1},(_,i)=>i);
+  for(let i=1;i<=m;i++){ const c=[i]; for(let j=1;j<=n;j++) c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1)); p=c; }
+  return p[n]; }
+function normQuery(s){ s=s.toLowerCase().replace(/\s+/g,' ').trim();
+  if(s.endsWith('ies')&&s.length>4) return s.slice(0,-3)+'y';
+  if(s.endsWith('oes')) return s.slice(0,-2);
+  if(s.endsWith('s')&&!s.endsWith('ss')&&!s.endsWith('us')&&s.length>3) return s.slice(0,-1);
+  return s; }
+function score(name,q){
+  if(name===q) return 100; if(name.startsWith(q)) return 90-(name.length-q.length)*0.1;
+  const words=name.split(' '); if(words.some(w=>w.startsWith(q))) return 80; if(name.includes(q)) return 70; if(q.length<3) return 0;
+  let best=99; for(const c of [name,...words]) best=Math.min(best,lev(q,c),lev(q,c.slice(0,q.length)));
+  return best<=(q.length>=6?2:1) ? 50-best : 0; }
+function search(raw,limit){ const q=normQuery(raw); if(!q) return [];
+  const out=[]; V.forEach((v,i)=>{ if(v.staple) return; const s=score(v.name,q); if(s>0) out.push({i,score:s}); });
+  out.sort((a,b)=>b.score-a.score||V[b.i].count-V[a.i].count); return out.slice(0,limit); }
+
+/* ---------- results ---------- */
+function results(){ const out=[];
+  for(const r of R){ let owned=0; const missing=[];
+    for(const i of r.ings){ const v=V[i]; if(state.stock.has(i)){ if(!v.staple) owned++; continue; } if(v.staple) continue; missing.push(i); }
+    if(!owned||missing.length>CAP) continue; out.push({r,owned,missing}); }
+  out.sort((a,b)=>a.missing.length-b.missing.length||b.r.rating-a.r.rating||(a.r.time||999)-(b.r.time||999)); return out; }
+/* chips: ranked by how many near-miss recipes the ingredient would complete, then by overall frequency. No explanation shown. */
+function smartOrder(){ const enable=new Map();
+  for(const r of R){ let owned=0; const missing=[];
+    for(const i of r.ings){ const v=V[i]; if(state.stock.has(i)){ if(!v.staple) owned++; continue; } if(v.staple) continue; missing.push(i); }
+    if(owned&&missing.length===1) enable.set(missing[0],(enable.get(missing[0])||0)+1); }
+  return V.map((v,i)=>i).filter(i=>!V[i].staple&&!state.stock.has(i))
+    .sort((a,b)=>((enable.get(b)||0)-(enable.get(a)||0))||V[b].count-V[a].count).slice(0,16); }
+
+/* ---------- rendering ---------- */
+function add(i){ state.stock.add(i); state.query=''; $('#q').value=''; render(); }
+function card({r,owned,missing}){
+  const miss=missing.length?el('div',{className:'miss'},`Missing ${missing.length}: `,el('span',{textContent:missing.map(i=>V[i].name).join(', ')})):el('div',{className:'miss zero',textContent:'You have everything'});
+  return el('div',{className:'recipe'},el('img',{loading:'lazy',referrerPolicy:'no-referrer',src:r.image,alt:'',onerror:e=>e.target.style.visibility='hidden'}),
+    el('div',{},el('div',{className:'t',textContent:r.title}),el('div',{className:'meta',textContent:`${r.time?r.time+' min':'time n/a'} · ★ ${r.rating}`}),miss)); }
+function render(){
+  const v=state.variant, list=results(), ready=list.filter(x=>!x.missing.length).length;
+  // entry
+  const m=search(state.query,6); $('#drop').replaceChildren();
+  if(state.query.trim()) $('#drop').append(m.length?el('div',{className:'drop'},m.map((x,k)=>el('div',{className:k===state.hi?'hi':'',onmousedown:e=>{e.preventDefault();add(x.i);},ontouchstart:e=>{e.preventDefault();add(x.i);}},el('span',{textContent:V[x.i].name}),el('small',{textContent:V[x.i].group})))):el('div',{className:'hint',textContent:`We don't know "${state.query}". Nothing guessed.`}));
+  const sel=[...state.stock].map(i=>el('span',{className:'chip on',onclick:()=>{state.stock.delete(i);render();}},V[i].name,el('span',{className:'x',textContent:'×'})));
+  $('#chips').replaceChildren(el('div',{className:'chips'},sel,sel.length?el('span',{className:'chip grey',textContent:'clear all',onclick:()=>{state.stock.clear();render();}}):null));
+  $('#smart').replaceChildren(...smartOrder().map(i=>el('span',{className:'chip',textContent:'+ '+V[i].name,onclick:()=>add(i)})));
+  $('#assumed').textContent='Assuming you have: '+V.filter(x=>x.staple).map(x=>x.name).join(', ')+'.';
+  // results
+  const box=$('#results'); box.replaceChildren(); box.className=(v==='M1'?'':'box')+(v==='M3'&&state.sheet==='open'?' open':'');
+  const summary=state.stock.size?`${list.length} recipes · ${ready} ready to cook`:'Add ingredients to see recipes';
+  if(v==='M2') box.append(el('button',{className:'back',textContent:`← Edit ingredients (${state.stock.size})`,onclick:()=>{state.screen='entry';render();}}),el('div',{className:'head',textContent:summary}));
+  else if(v==='M3') box.append(el('div',{onclick:()=>{state.sheet=state.sheet==='open'?'peek':'open';render();}},el('div',{className:'grab'}),el('div',{className:'head'},el('span',{textContent:summary}),el('span',{textContent:state.sheet==='open'?'⌄':'⌃'}))));
+  else box.append(el('div',{className:'head',textContent:summary}));
+  for(const n of [0,1,2,3]){ const g=list.filter(x=>x.missing.length===n); if(!g.length) continue;
+    box.append(el('h2',{textContent:(n===0?'Ready to cook':`Missing ${n}`)+` (${g.length})`})); g.slice(0,8).forEach(x=>box.append(card(x))); }
+  // screens and cta
+  $('#entry').hidden = v==='M2' && state.screen==='results';
+  box.hidden = (v==='M2' && state.screen==='entry') || (v==='M1' && false);
+  const cta=$('#cta'); cta.replaceChildren(); cta.hidden = !(v==='M2'&&state.screen==='entry');
+  if(!cta.hidden) cta.append(el('button',{textContent:state.stock.size?`See ${list.length} recipes${ready?` · ${ready} ready`:''}`:'Add ingredients to start',disabled:!state.stock.size,onclick:()=>{state.screen='results';render();scrollTo(0,0);}}));
+}
+function setVariant(v){ state.variant=v; state.screen='entry'; state.sheet='peek'; $('#app').className=v.toLowerCase(); $('#phone').className=v.toLowerCase();
+  const u=new URL(location.href); u.searchParams.set('variant',v); history.replaceState(null,'',u);
+  $('#switcher').replaceChildren(...Object.keys(NAMES).map(k=>el('button',{className:k===v?'cur':'',textContent:`${k} ${NAMES[k]}`,onclick:()=>setVariant(k)}))); render(); }
+
+$('#q').addEventListener('input',e=>{state.query=e.target.value;state.hi=0;render();});
+$('#q').addEventListener('keydown',e=>{ const m=search(state.query,6);
+  if(e.key==='ArrowDown'){state.hi=Math.min(state.hi+1,m.length-1);render();e.preventDefault();}
+  else if(e.key==='ArrowUp'){state.hi=Math.max(state.hi-1,0);render();e.preventDefault();}
+  else if(e.key==='Enter'&&m[state.hi]) add(m[state.hi].i);
+  else if(e.key==='Escape'){state.query='';e.target.value='';render();} });
+addEventListener('keydown',e=>{ if(/INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  const k=Object.keys(NAMES),i=k.indexOf(state.variant); if(e.key==='ArrowLeft') setVariant(k[(i+k.length-1)%k.length]); if(e.key==='ArrowRight') setVariant(k[(i+1)%k.length]); });
+const first=new URL(location.href).searchParams.get('variant'); setVariant(NAMES[first]?first:'M1');
+</script>
+</body>
+</html>
